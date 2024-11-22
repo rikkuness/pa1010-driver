@@ -1,33 +1,31 @@
 #include <arpa/inet.h>
-#include <fcntl.h>
-#include <linux/i2c-dev.h>
-#include <netinet/in.h>
-#include <sys/ioctl.h>
-#include <sys/socket.h>
-#include <unistd.h>
-
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <fcntl.h>
 #include <iostream>
+#include <linux/i2c-dev.h>
 #include <mutex>
+#include <netinet/in.h>
+#include <poll.h>
 #include <queue>
 #include <stdexcept>
 #include <string>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 enum class LogLevel { SILENT, MINIMAL, VERBOSE };
 
 class NMEA_Reader {
- public:
-  NMEA_Reader(const std::string& i2c_bus_path, LogLevel log_level = LogLevel::MINIMAL,
-              int i2c_address = 0x10)
-      : m_i2c_bus_path(i2c_bus_path),
-        m_i2c_address(i2c_address),
-        m_log_level(log_level),
-        m_stop_streaming(false) {
+public:
+  NMEA_Reader(const std::string &i2c_bus_path,
+              LogLevel log_level = LogLevel::MINIMAL, int i2c_address = 0x10)
+      : m_i2c_bus_path(i2c_bus_path), m_i2c_address(i2c_address),
+        m_log_level(log_level), m_stop_streaming(false) {
     open_i2c_bus();
   }
 
@@ -39,7 +37,8 @@ class NMEA_Reader {
 
     // Allow socket reuse
     int opt = 1;
-    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR | SO_REUSEPORT, &opt, sizeof(opt))) {
+    if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR | SO_REUSEPORT, &opt,
+                   sizeof(opt))) {
       throw std::runtime_error("setsockopt failed");
     }
 
@@ -48,7 +47,7 @@ class NMEA_Reader {
     address.sin_addr.s_addr = INADDR_ANY;
     address.sin_port = htons(port);
 
-    if (bind(server_fd, (struct sockaddr*)&address, sizeof(address)) < 0) {
+    if (bind(server_fd, (struct sockaddr *)&address, sizeof(address)) < 0) {
       close(server_fd);
       throw std::runtime_error("Bind failed");
     }
@@ -65,7 +64,8 @@ class NMEA_Reader {
     while (!m_stop_streaming) {
       sockaddr_in client_addr;
       socklen_t client_addr_len = sizeof(client_addr);
-      int client_socket = accept(server_fd, (struct sockaddr*)&client_addr, &client_addr_len);
+      int client_socket =
+          accept(server_fd, (struct sockaddr *)&client_addr, &client_addr_len);
 
       if (client_socket < 0) {
         std::cerr << "Accept failed" << std::endl;
@@ -76,18 +76,20 @@ class NMEA_Reader {
       if (m_log_level >= LogLevel::MINIMAL) {
         char client_ip[INET_ADDRSTRLEN];
         inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, INET_ADDRSTRLEN);
-        std::cout << "Client connected: " << client_ip << ":" << ntohs(client_addr.sin_port)
-                  << std::endl;
+        std::cout << "Client connected: " << client_ip << ":"
+                  << ntohs(client_addr.sin_port) << std::endl;
       }
 
       std::thread streaming_thread([this, client_socket, client_addr]() {
         try {
           stream_nmea(client_socket);
-        } catch (const std::exception& e) {
+        } catch (const std::exception &e) {
           if (m_log_level >= LogLevel::MINIMAL) {
             char client_ip[INET_ADDRSTRLEN];
-            inet_ntop(AF_INET, &client_addr.sin_addr, client_ip, INET_ADDRSTRLEN);
-            std::cerr << "Streaming error for " << client_ip << ": " << e.what() << std::endl;
+            inet_ntop(AF_INET, &client_addr.sin_addr, client_ip,
+                      INET_ADDRSTRLEN);
+            std::cerr << "Streaming error for " << client_ip << ": " << e.what()
+                      << std::endl;
           }
         }
         close(client_socket);
@@ -100,7 +102,7 @@ class NMEA_Reader {
 
   void stop() { m_stop_streaming = true; }
 
- private:
+private:
   void open_i2c_bus() {
     m_i2c_fd = open(m_i2c_bus_path.c_str(), O_RDWR);
     if (m_i2c_fd < 0) {
@@ -113,8 +115,8 @@ class NMEA_Reader {
     }
 
     if (m_log_level >= LogLevel::MINIMAL) {
-      std::cout << "Opened I2C bus: " << m_i2c_bus_path << " with address 0x" << std::hex
-                << m_i2c_address << std::dec << std::endl;
+      std::cout << "Opened I2C bus: " << m_i2c_bus_path << " with address 0x"
+                << std::hex << m_i2c_address << std::dec << std::endl;
     }
   }
 
@@ -131,7 +133,8 @@ class NMEA_Reader {
     // Read until carriage return
     while (true) {
       read(m_i2c_fd, &byte, 1);
-      if (byte == '\r') break;
+      if (byte == '\r')
+        break;
       if (byte != '\n') {
         message += byte;
       }
@@ -151,33 +154,24 @@ class NMEA_Reader {
       try {
         std::string nmea_sentence = read_nmea_message();
 
-        // Non-blocking check if socket is ready for writing
-        fd_set write_fds;
-        struct timeval timeout;
-        FD_ZERO(&write_fds);
-        FD_SET(client_socket, &write_fds);
+        // Use a simple sleep with atomic check
+        std::this_thread::sleep_for(std::chrono::seconds(1));
 
-        timeout.tv_sec = 1;
-        timeout.tv_usec = 0;
+        if (nmea_sentence == "")
+          continue;
 
-        int ready = select(client_socket + 1, NULL, &write_fds, NULL, &timeout);
+        if (m_stop_streaming)
+          break;
 
-        if (ready > 0) {
-          ssize_t bytes_sent =
-              send(client_socket, nmea_sentence.c_str(), nmea_sentence.length(), MSG_NOSIGNAL);
+        ssize_t bytes_sent = send(client_socket, nmea_sentence.c_str(),
+                                  nmea_sentence.length(), MSG_NOSIGNAL);
 
-          if (bytes_sent < 0) {
-            if (errno == EPIPE || errno == ECONNRESET) {
-              // Client disconnected
-              if (m_log_level >= LogLevel::MINIMAL) {
-                std::cout << "Client disconnected" << std::endl;
-              }
-              break;
-            }
-            throw std::runtime_error("Send failed");
-          }
+        if (bytes_sent < 0) {
+          if (errno == EPIPE || errno == ECONNRESET)
+            break;
+          throw std::runtime_error("Send failed");
         }
-      } catch (const std::exception& e) {
+      } catch (const std::exception &e) {
         if (m_log_level >= LogLevel::MINIMAL) {
           std::cerr << "Streaming error: " << e.what() << std::endl;
         }
@@ -193,7 +187,7 @@ class NMEA_Reader {
   std::atomic<bool> m_stop_streaming;
 };
 
-int main(int argc, char* argv[]) {
+int main(int argc, char *argv[]) {
   // Default values
   std::string i2c_bus_path = "/dev/i2c-1";
   int port = 5000;
@@ -203,9 +197,11 @@ int main(int argc, char* argv[]) {
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
     if (arg == "-b" || arg == "--bus") {
-      if (i + 1 < argc) i2c_bus_path = argv[++i];
+      if (i + 1 < argc)
+        i2c_bus_path = argv[++i];
     } else if (arg == "-p" || arg == "--port") {
-      if (i + 1 < argc) port = std::stoi(argv[++i]);
+      if (i + 1 < argc)
+        port = std::stoi(argv[++i]);
     } else if (arg == "-l" || arg == "--log") {
       if (i + 1 < argc) {
         std::string log_arg = argv[++i];
@@ -221,7 +217,7 @@ int main(int argc, char* argv[]) {
   try {
     NMEA_Reader reader(i2c_bus_path, log_level);
     reader.start_streaming(port);
-  } catch (const std::exception& e) {
+  } catch (const std::exception &e) {
     std::cerr << "Error: " << e.what() << std::endl;
     return 1;
   }
