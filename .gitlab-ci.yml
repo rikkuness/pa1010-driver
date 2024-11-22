@@ -1,0 +1,30 @@
+image: gcc:latest
+
+stages:
+  - build
+  - deploy
+
+build_package:
+  stage: build
+  only:
+    - tags
+  script:
+    - apt-get update && apt-get install -y make dpkg-dev g++ libjson-c-dev
+    - VERSION=$(echo $CI_COMMIT_TAG | sed 's/^v//')
+    - sed -i "s/VERSION = 1.0/VERSION = $VERSION/" Makefile
+    - make
+  artifacts:
+    paths:
+      - "*.deb"
+    expire_in: 1 week
+
+publish_package:
+  stage: deploy
+  only:
+    - tags
+  script:
+    - ls *.deb
+    - |
+      curl --header "JOB-TOKEN: $CI_JOB_TOKEN" \
+           --upload-file $(ls *.deb) \
+           "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/nmea-tcp-server/${CI_COMMIT_TAG}/nmea-tcp-server.deb"

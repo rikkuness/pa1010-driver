@@ -1,0 +1,13 @@
+[Unit]
+Description=NMEA TCP Server
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/nmea_tcp_server --bus /dev/i2c-11 --port 5000 --log verbose
+Restart=always
+RestartSec=5
+User=root
+Group=root
+
+[Install]
+WantedBy=multi-user.target
